@@ -1,0 +1,87 @@
+# Stubs for publish.sh: `gh` and `curl` are fake executables first on PATH.
+#
+# - gh api returns $STUB_HEAD_SHA as the pull request head, or fails when
+#   $STUB_GH_FAIL is set.
+# - curl "downloads" a fake gh-pr-artifact into the -o path, or fails when
+#   $STUB_CURL_FAIL is set. The fake binary records its arguments, one per
+#   line, in $STUB_DIR/args, prints $STUB_RESULT and exits with $STUB_RC.
+
+ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+setup_stubs() {
+  STUB_DIR="$(mktemp -d)"
+  export STUB_DIR
+  mkdir -p "$STUB_DIR/bin" "$STUB_DIR/work"
+
+  cat >"$STUB_DIR/fake-gh-pr-artifact" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$STUB_DIR/args"
+printf '%b' "${STUB_RESULT:-}"
+exit "${STUB_RC:-0}"
+EOF
+
+  cat >"$STUB_DIR/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo called >>"$STUB_DIR/curl_calls"
+[[ -z "${STUB_CURL_FAIL:-}" ]] || exit 22
+out=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-o" ]]; then out="$2"; shift; fi
+  shift
+done
+cp "${STUB_DOWNLOAD:-$STUB_DIR/fake-gh-pr-artifact}" "$out"
+EOF
+
+  cat >"$STUB_DIR/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[[ -z "${STUB_GH_FAIL:-}" ]] || exit 1
+echo "$STUB_HEAD_SHA"
+EOF
+
+  chmod +x "$STUB_DIR/bin/curl" "$STUB_DIR/bin/gh"
+  export PATH="$STUB_DIR/bin:$PATH"
+
+  export RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$STUB_DIR/tmp"
+  export INPUT_VERSION=v9.9.9
+  INPUT_SHA256="$(sha256_of "$STUB_DIR/fake-gh-pr-artifact")"
+  export INPUT_SHA256
+
+  export GITHUB_OUTPUT="$STUB_DIR/output" GITHUB_STEP_SUMMARY="$STUB_DIR/summary"
+  export GITHUB_SERVER_URL=https://github.com GITHUB_EVENT_NAME=pull_request GITHUB_ACTOR=someone
+  export INPUT_NAME="Review guide" INPUT_REPOSITORY=acme/app INPUT_PULL_REQUEST=12
+  export INPUT_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa STUB_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  export STUB_RESULT=$'created\t7\tReview guide\treport.md\t\n' STUB_RC=0
+
+  cd "$STUB_DIR/work" || return 1
+  printf '# Report\n' >report.md
+  export INPUT_BODY_FILE=report.md
+}
+
+teardown_stubs() {
+  rm -rf "$STUB_DIR"
+}
+
+event_file() {
+  printf '%s' "$1" >"$STUB_DIR/event.json"
+  export GITHUB_EVENT_PATH="$STUB_DIR/event.json"
+}
+
+run_publish() {
+  run bash "$ROOT/scripts/publish.sh"
+}
+
+published() {
+  [[ -f "$STUB_DIR/args" ]]
+}
+
+output_value() {
+  grep "^$1=" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-
+}
