@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Downloads a pinned gh-pr-artifact release binary, verifies its SHA256 and
-# prints its path.
+# Downloads a pinned gh-pr-artifact release binary into a fresh private
+# directory, verifies its SHA256 and prints its path. Nothing is reused
+# between invocations, so every executable that runs was verified.
 # Exit codes: 0 ok, 1 download failed (transient), 2 refused (checksum
 # mismatch, unsupported runner, version without checksum).
 set -euo pipefail
@@ -35,14 +36,14 @@ runner_asset() {
 
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+    sha256sum -- "$1" | cut -d' ' -f1
   else
-    shasum -a 256 "$1" | cut -d' ' -f1
+    shasum -a 256 -- "$1" | cut -d' ' -f1
   fi
 }
 
 main() {
-  local version="${INPUT_VERSION:-$DEFAULT_VERSION}"
+  local version="${INPUT_VERSION:-}"
   local expected="${INPUT_SHA256:-}"
   local asset
 
@@ -51,6 +52,9 @@ main() {
     return 2
   fi
 
+  if [[ -z "$version" ]]; then
+    version="$DEFAULT_VERSION"
+  fi
   if [[ -z "$expected" ]]; then
     if [[ "$version" != "$DEFAULT_VERSION" ]]; then
       echo "::error::gh-pr-artifact: version $version needs the sha256 input for asset $asset" >&2
@@ -59,28 +63,25 @@ main() {
     expected=$(default_sha256 "$asset")
   fi
 
-  local dir="${RUNNER_TEMP:-/tmp}/gh-pr-artifact-$version-$asset"
+  local dir
+  dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh-pr-artifact.XXXXXXXX")
   local bin="$dir/gh-pr-artifact"
-  mkdir -p "$dir"
 
-  if [[ ! -x "$bin" ]]; then
-    local tmp="$bin.download"
-    if ! curl -fsSL --retry 3 --retry-all-errors -o "$tmp" "$RELEASES_URL/$version/$asset"; then
-      rm -f "$tmp"
-      echo "::warning::gh-pr-artifact: could not download $version/$asset" >&2
-      return 1
-    fi
-    local actual
-    actual=$(sha256_of "$tmp")
-    if [[ "$actual" != "$expected" ]]; then
-      rm -f "$tmp"
-      echo "::error::gh-pr-artifact: SHA256 mismatch for $version/$asset (expected $expected, got $actual)" >&2
-      return 2
-    fi
-    chmod +x "$tmp"
-    mv "$tmp" "$bin"
+  if ! curl -fsSL --retry 3 --retry-all-errors -o "$bin" "$RELEASES_URL/$version/$asset"; then
+    rm -rf "$dir"
+    echo "::warning::gh-pr-artifact: could not download $version/$asset" >&2
+    return 1
   fi
 
+  local actual
+  actual=$(sha256_of "$bin")
+  if [[ "$actual" != "$expected" ]]; then
+    rm -rf "$dir"
+    echo "::error::gh-pr-artifact: SHA256 mismatch for $version/$asset (expected $expected, got $actual)" >&2
+    return 2
+  fi
+
+  chmod 700 "$bin"
   echo "$bin"
 }
 

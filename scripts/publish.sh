@@ -6,10 +6,17 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MAX_ATTACHMENTS=50
 
 output() {
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "$1=$2" >>"$GITHUB_OUTPUT"
+  fi
+}
+
+summary() {
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    echo "$1" >>"$GITHUB_STEP_SUMMARY"
   fi
 }
 
@@ -21,11 +28,13 @@ config_error() {
 skip() {
   echo "::notice::pr-artifact: $1, not publishing"
   output status "$2"
+  summary "Pull request artifact ${INPUT_NAME:-}: $2 ($1)"
   exit 0
 }
 
 publish_failed() {
   output status "${2:-failed}"
+  summary "Pull request artifact ${INPUT_NAME:-}: ${2:-failed} ($1)"
   if [[ "${INPUT_FAIL_ON_ERROR:-false}" == "true" ]]; then
     echo "::error::pr-artifact: $1" >&2
     exit 1
@@ -41,14 +50,26 @@ read_event() {
 }
 
 token_is_read_only() {
-  [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]] || return 1
+  if [[ "${INPUT_CUSTOM_TOKEN:-false}" == "true" || "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
+    return 1
+  fi
   if [[ "${GITHUB_ACTOR:-}" == "dependabot[bot]" ]]; then
     return 0
   fi
   local head base
-  head=$(read_event '.pull_request.head.repo.full_name')
-  base=$(read_event '.pull_request.base.repo.full_name')
-  [[ -n "$head" && -n "$base" && "$head" != "$base" ]]
+  head=$(read_event '.pull_request.head.repo.id')
+  base=$(read_event '.pull_request.base.repo.id')
+  if [[ -z "$base" ]]; then
+    return 1
+  fi
+  [[ "$head" != "$base" ]]
+}
+
+trim() {
+  local value="$1"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "$value"
 }
 
 main() {
@@ -56,31 +77,53 @@ main() {
   local body_file="${INPUT_BODY_FILE:-}"
   local pr="${INPUT_PULL_REQUEST:-}"
   local commit="${INPUT_COMMIT:-}"
-  local repo="${INPUT_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+  local repo="${INPUT_REPOSITORY:-}"
+  local fail_on_error="${INPUT_FAIL_ON_ERROR:-false}"
 
+  local tool
+  for tool in gh jq curl; do
+    command -v "$tool" >/dev/null 2>&1 || config_error "$tool is required on the runner"
+  done
+
+  [[ "$fail_on_error" == "true" || "$fail_on_error" == "false" ]] ||
+    config_error "fail-on-error must be true or false (got '$fail_on_error')"
   [[ -n "$name" ]] || config_error "the name input is required"
   [[ -n "$body_file" ]] || config_error "the body-file input is required"
   [[ -f "$body_file" ]] || config_error "body file not found: $body_file"
-  grep -q '[^[:space:]]' "$body_file" || config_error "body file is blank: $body_file"
-  [[ -n "$repo" ]] || config_error "the repository input is required"
+  grep -q '[^[:space:]]' -- "$body_file" || config_error "body file is blank: $body_file"
+  [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || config_error "repository must be OWNER/REPO (got '$repo')"
   [[ "$pr" =~ ^[1-9][0-9]*$ ]] ||
-    config_error "no pull request number (got '${pr}'): set the pull-request input outside pull_request events"
-  if [[ -n "$commit" && ! "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
-    config_error "commit must be a full lowercase SHA (got '$commit')"
+    config_error "no pull request number (got '$pr'): set the pull-request input outside pull_request events"
+  if [[ -z "$commit" ]]; then
+    config_error "no commit: set the commit input to the full SHA the report describes, or to 'none' to publish without one"
+  fi
+  if [[ "$commit" != "none" && ! "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    config_error "commit must be a full lowercase SHA or 'none' (got '$commit')"
+  fi
+  if [[ -n "${INPUT_SHA256:-}" && ! "${INPUT_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+    config_error "sha256 must be 64 lowercase hex characters"
+  fi
+  if [[ -n "${INPUT_VERSION:-}" && -z "${INPUT_SHA256:-}" ]]; then
+    config_error "the version input needs the sha256 input"
+  fi
+
+  local attachments=() line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=$(trim "$line")
+    if [[ -n "$line" ]]; then
+      [[ -f "$line" ]] || config_error "attachment not found: $line"
+      attachments+=("$line")
+    fi
+  done <<<"${INPUT_ATTACHMENTS:-}"
+  if [[ "${#attachments[@]}" -gt "$MAX_ATTACHMENTS" ]]; then
+    config_error "at most $MAX_ATTACHMENTS attachments (got ${#attachments[@]})"
+  fi
+  if [[ "${#attachments[@]}" -gt 0 && "$body_file" =~ \.[hH][tT][mM][lL]?$ ]]; then
+    config_error "attachments are only supported with a Markdown body file"
   fi
 
   if token_is_read_only; then
-    skip "the token of a fork or Dependabot pull_request run is read-only (see README, workflow_run)" "skipped-read-only"
-  fi
-
-  if [[ -n "$commit" ]]; then
-    local head
-    if ! head=$(gh api "repos/$repo/pulls/$pr" --jq .head.sha); then
-      publish_failed "could not read $repo#$pr"
-    fi
-    if [[ "$head" != "$commit" ]]; then
-      skip "$repo#$pr has moved from $commit to $head" "skipped-stale"
-    fi
+    skip "the token of a fork or Dependabot pull_request run is read-only (see README)" "skipped-read-only"
   fi
 
   local bin rc=0
@@ -92,41 +135,61 @@ main() {
   esac
 
   local args=(publish "$pr" --repo "$repo" --name "$name" --body-file "$body_file")
-  if [[ -n "$commit" ]]; then
+  if [[ "$commit" == "none" ]]; then
+    args+=(--commit "")
+  else
+    local head
+    if ! head=$(gh api "repos/$repo/pulls/$pr" --jq .head.sha); then
+      publish_failed "could not read $repo#$pr"
+    fi
+    if [[ "$head" != "$commit" ]]; then
+      skip "$repo#$pr has moved from $commit to $head" "skipped-stale"
+    fi
     args+=(--commit "$commit")
   fi
-  local line
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    if [[ -n "$line" ]]; then
-      args+=(--attach "$line")
-    fi
-  done <<<"${INPUT_ATTACHMENTS:-}"
+  local attachment
+  for attachment in ${attachments[@]+"${attachments[@]}"}; do
+    args+=(--attach "$attachment")
+  done
 
   local result
   rc=0
   result=$("$bin" "${args[@]}") || rc=$?
 
-  local status number _name _source reason
-  IFS=$'\t' read -r status number _name _source reason <<<"$result" || true
-
-  if [[ "$status" == "created" || "$status" == "updated" ]] && [[ "$number" =~ ^[0-9]+$ ]]; then
-    local url="${GITHUB_SERVER_URL:-https://github.com}/$repo/pull/$pr/artifacts/$number"
-    output number "$number"
-    output url "$url"
-    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-      echo "Pull request artifact [$name]($url): $status" >>"$GITHUB_STEP_SUMMARY"
-    fi
-    if [[ "$rc" -ne 0 ]]; then
-      publish_failed "artifact $number $status, but an attachment failed: ${reason:-see log}" "partial"
-    fi
-    output status "$status"
-    echo "pr-artifact: $status $url"
-    exit 0
+  if [[ -z "$result" ]]; then
+    publish_failed "publication failed (exit $rc), see the log above"
+  fi
+  if [[ "$(printf '%s\n' "$result" | wc -l | tr -d ' ')" -ne 1 ]]; then
+    publish_failed "unexpected output from gh-pr-artifact (exit $rc): $result"
   fi
 
-  publish_failed "publication failed (exit $rc): ${reason:-${result:-see log}}"
+  local status number reason
+  status=$(printf '%s\n' "$result" | cut -f1)
+  number=$(printf '%s\n' "$result" | cut -f2)
+  reason=$(printf '%s\n' "$result" | cut -f5)
+
+  case "$status" in
+    created | updated | restored)
+      if [[ ! "$number" =~ ^[0-9]+$ ]]; then
+        publish_failed "unexpected output from gh-pr-artifact (exit $rc): $result"
+      fi
+      local url="${GITHUB_SERVER_URL:-https://github.com}/$repo/pull/$pr/artifacts/$number"
+      output number "$number"
+      output url "$url"
+      if [[ "$rc" -ne 0 ]]; then
+        publish_failed "artifact $number $status, but an attachment failed: ${reason:-see the log above}" "partial"
+      fi
+      output status "$status"
+      summary "Pull request artifact [$name]($url): $status"
+      echo "pr-artifact: $status $url"
+      ;;
+    skipped)
+      skip "gh-pr-artifact had nothing to save" "skipped"
+      ;;
+    *)
+      publish_failed "publication failed (exit $rc): ${reason:-$result}"
+      ;;
+  esac
 }
 
 main "$@"

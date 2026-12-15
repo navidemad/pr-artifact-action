@@ -22,7 +22,7 @@ inputs:
     required: false
     default: ${{ github.event.pull_request.number }}
   commit:
-    description: "Full SHA the report describes. Defaults to the event's head SHA. When the pull request has moved past it, nothing is published. Set to an empty string to publish without a commit check."
+    description: "Full SHA the report describes. Defaults to the pull request head SHA on pull_request events; required elsewhere. When the pull request head is no longer this SHA, nothing is published. 'none' publishes an artifact tied to no commit, without that check."
     required: false
     default: ${{ github.event.pull_request.head.sha }}
   repository:
@@ -30,7 +30,7 @@ inputs:
     required: false
     default: ${{ github.repository }}
   token:
-    description: "Token with pull-requests: write (and contents: write for attachments)."
+    description: "Token with pull-requests: write (and contents: write for attachments). A custom token disables the read-only skip."
     required: false
     default: ${{ github.token }}
   working-directory:
@@ -42,23 +42,23 @@ inputs:
     required: false
     default: "false"
   version:
-    description: "gh-pr-artifact release tag. Another version than the default needs sha256."
+    description: "gh-pr-artifact release tag. Requires sha256."
     required: false
     default: ""
   sha256:
-    description: "SHA256 of the gh-pr-artifact release asset for this runner, required with a non-default version."
+    description: "SHA256 of the gh-pr-artifact release asset for this runner, required with version."
     required: false
     default: ""
 
 outputs:
   status:
-    description: "created, updated, partial (saved but an attachment failed), failed, skipped-stale or skipped-read-only"
+    description: "created, updated, restored, partial (saved but an attachment failed), failed, skipped, skipped-stale or skipped-read-only"
     value: ${{ steps.publish.outputs.status }}
   number:
-    description: "Artifact number on the pull request"
+    description: "Artifact number on the pull request, empty when nothing was saved"
     value: ${{ steps.publish.outputs.number }}
   url:
-    description: "Artifact page URL"
+    description: "Artifact page URL, empty when nothing was saved"
     value: ${{ steps.publish.outputs.url }}
 
 runs:
@@ -78,4 +78,5 @@ runs:
         INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_SHA256: ${{ inputs.sha256 }}
+        INPUT_CUSTOM_TOKEN: ${{ inputs.token != github.token }}
       run: bash "$GITHUB_ACTION_PATH/scripts/publish.sh"
