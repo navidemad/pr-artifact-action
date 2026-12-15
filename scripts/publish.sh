@@ -50,7 +50,7 @@ read_event() {
 }
 
 token_is_read_only() {
-  if [[ "${INPUT_CUSTOM_TOKEN:-false}" == "true" || "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
+  if [[ "${INPUT_SKIP_READ_ONLY:-true}" != "true" || "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
     return 1
   fi
   if [[ "${GITHUB_ACTOR:-}" == "dependabot[bot]" ]]; then
@@ -63,6 +63,18 @@ token_is_read_only() {
     return 1
   fi
   [[ "$head" != "$base" ]]
+}
+
+check_attachment() {
+  local path="$1" limit
+  [[ -f "$path" ]] || config_error "attachment not found: $path"
+  [[ -s "$path" ]] || config_error "attachment is empty: $path"
+  case "$(printf '%s' "${path##*.}" | tr '[:upper:]' '[:lower:]')" in
+    png | jpg | jpeg | gif | webp | svg) limit=$((10 * 1024 * 1024)) ;;
+    mp4 | mov | webm) limit=$((100 * 1024 * 1024)) ;;
+    *) config_error "unsupported attachment type: $path (images: png jpg jpeg gif webp svg; videos: mp4 mov webm)" ;;
+  esac
+  [[ "$(wc -c <"$path" | tr -d ' ')" -le "$limit" ]] || config_error "attachment too large: $path"
 }
 
 trim() {
@@ -79,6 +91,7 @@ main() {
   local commit="${INPUT_COMMIT:-}"
   local repo="${INPUT_REPOSITORY:-}"
   local fail_on_error="${INPUT_FAIL_ON_ERROR:-false}"
+  local skip_read_only="${INPUT_SKIP_READ_ONLY:-true}"
 
   local tool
   for tool in gh jq curl; do
@@ -87,6 +100,9 @@ main() {
 
   [[ "$fail_on_error" == "true" || "$fail_on_error" == "false" ]] ||
     config_error "fail-on-error must be true or false (got '$fail_on_error')"
+  [[ "$skip_read_only" == "true" || "$skip_read_only" == "false" ]] ||
+    config_error "skip-read-only must be true or false (got '$skip_read_only')"
+  [[ -n "${GH_TOKEN:-}" ]] || config_error "the token input is empty"
   [[ -n "$name" ]] || config_error "the name input is required"
   [[ -n "$body_file" ]] || config_error "the body-file input is required"
   [[ -f "$body_file" ]] || config_error "body file not found: $body_file"
@@ -111,7 +127,11 @@ main() {
   while IFS= read -r line || [[ -n "$line" ]]; do
     line=$(trim "$line")
     if [[ -n "$line" ]]; then
-      [[ -f "$line" ]] || config_error "attachment not found: $line"
+      check_attachment "$line"
+      local seen
+      for seen in ${attachments[@]+"${attachments[@]}"}; do
+        [[ "$seen" != "$line" ]] || config_error "attachment listed twice: $line"
+      done
       attachments+=("$line")
     fi
   done <<<"${INPUT_ATTACHMENTS:-}"
@@ -130,8 +150,8 @@ main() {
   bin=$(bash "$HERE/install.sh") || rc=$?
   case "$rc" in
     0) ;;
-    1) publish_failed "could not install gh-pr-artifact" ;;
-    *) exit 1 ;;
+    3) publish_failed "could not install gh-pr-artifact" ;;
+    *) config_error "gh-pr-artifact installation refused or failed (exit $rc)" ;;
   esac
 
   local args=(publish "$pr" --repo "$repo" --name "$name" --body-file "$body_file")
@@ -157,9 +177,10 @@ main() {
   result=$("$bin" "${args[@]}") || rc=$?
 
   if [[ -z "$result" ]]; then
-    publish_failed "publication failed (exit $rc), see the log above"
+    config_error "gh-pr-artifact rejected the request (exit $rc), see its message above"
   fi
-  if [[ "$(printf '%s\n' "$result" | wc -l | tr -d ' ')" -ne 1 ]]; then
+  if [[ "$(printf '%s\n' "$result" | wc -l | tr -d ' ')" -ne 1 ||
+    "$(printf '%s' "$result" | tr -cd '\t' | wc -c | tr -d ' ')" -ne 4 ]]; then
     publish_failed "unexpected output from gh-pr-artifact (exit $rc): $result"
   fi
 
@@ -184,6 +205,9 @@ main() {
       echo "pr-artifact: $status $url"
       ;;
     skipped)
+      if [[ "$rc" -ne 0 ]]; then
+        publish_failed "gh-pr-artifact skipped with exit $rc: ${reason:-see the log above}"
+      fi
       skip "gh-pr-artifact had nothing to save" "skipped"
       ;;
     *)

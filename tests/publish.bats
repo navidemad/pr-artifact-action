@@ -8,7 +8,7 @@ teardown() { teardown_stubs; }
 @test "publishes the body for the tested commit and exposes the artifact link" {
   run_publish
   [ "$status" -eq 0 ]
-  [ "$(published_args)" = "$(printf '%s\n' publish 12 --repo acme/app --name 'Review guide' --body-file report.md --commit "$SHA_A")" ]
+  [ "$(published_args)" = "$(expected_args publish 12 --repo acme/app --name 'Review guide' --body-file report.md --commit "$SHA_A")" ]
   [ "$(output_value status)" = "created" ]
   [ "$(output_value number)" = "7" ]
   [ "$(output_value url)" = "https://github.com/acme/app/pull/12/artifacts/7" ]
@@ -21,7 +21,7 @@ teardown() { teardown_stubs; }
   run_publish
   [ "$status" -eq 0 ]
   [ "$(output_value status)" = "skipped-stale" ]
-  ! published
+  not_published
 }
 
 @test "a push landing while the binary downloads is still caught" {
@@ -29,22 +29,22 @@ teardown() { teardown_stubs; }
   run_publish
   [ "$status" -eq 0 ]
   [ "$(output_value status)" = "skipped-stale" ]
-  ! published
+  not_published
 }
 
 @test "outside pull_request events a missing commit is refused, so freshness is never silently off" {
-  export INPUT_COMMIT=""
+  export GITHUB_EVENT_NAME=workflow_run INPUT_COMMIT=""
   run_publish
   [ "$status" -eq 1 ]
   [[ "$output" == *"set the commit input"* ]]
-  ! published
+  not_published
 }
 
 @test "commit none publishes an unassociated version without the freshness check" {
   export INPUT_COMMIT=none STUB_GH_FAIL=1
   run_publish
   [ "$status" -eq 0 ]
-  [ "$(published_args)" = "$(printf '%s\n' publish 12 --repo acme/app --name 'Review guide' --body-file report.md --commit '')" ]
+  [ "$(published_args)" = "$(expected_args publish 12 --repo acme/app --name 'Review guide' --body-file report.md --commit '')" ]
 }
 
 @test "a fork pull request is skipped instead of failing on its read-only token" {
@@ -53,29 +53,39 @@ teardown() { teardown_stubs; }
   [ "$status" -eq 0 ]
   [ "$(output_value status)" = "skipped-read-only" ]
   [ -z "$(output_value number)" ]
-  ! published
+  not_published
 }
 
 @test "a pull request from a deleted fork is skipped too" {
   event_file '{"pull_request":{"head":{"repo":null},"base":{"repo":{"id":1}}}}'
   run_publish
+  [ "$status" -eq 0 ]
   [ "$(output_value status)" = "skipped-read-only" ]
-  ! published
+  not_published
 }
 
 @test "a Dependabot pull request is skipped because its token is read-only" {
   export GITHUB_ACTOR='dependabot[bot]'
   run_publish
+  [ "$status" -eq 0 ]
   [ "$(output_value status)" = "skipped-read-only" ]
-  ! published
+  not_published
 }
 
-@test "a custom token publishes even on a fork pull request" {
+@test "skip-read-only false publishes on a fork pull request whose token can write" {
   fork_event
-  export INPUT_CUSTOM_TOKEN=true
+  export INPUT_SKIP_READ_ONLY=false
   run_publish
   [ "$status" -eq 0 ]
   published
+}
+
+@test "an empty token is a configuration error, not a silent attempt" {
+  export GH_TOKEN=""
+  run_publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"token input is empty"* ]]
+  not_published
 }
 
 @test "a same-repository pull request is published" {
@@ -100,6 +110,13 @@ teardown() { teardown_stubs; }
   [[ "$output" == *"::error::pr-artifact: publication failed (exit 1): HTTP 503"* ]]
 }
 
+@test "a request gh-pr-artifact rejects without a result line fails even when failures only warn" {
+  export STUB_RESULT="" STUB_RC=1
+  run_publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"rejected the request"* ]]
+}
+
 @test "a misspelled fail-on-error is a configuration error, not a silent warn-only mode" {
   export INPUT_FAIL_ON_ERROR=ture
   fork_event
@@ -109,18 +126,18 @@ teardown() { teardown_stubs; }
 }
 
 @test "a saved artifact with a failed attachment is reported as partial, not as done" {
-  touch after.png
+  printf 'png' >after.png
   export INPUT_ATTACHMENTS=after.png
-  export STUB_RESULT=$'updated\t7\tReview guide\treport.md\tafter.png: too large\n' STUB_RC=1
+  export STUB_RESULT=$'updated\t7\tReview guide\treport.md\tafter.png: upload failed\n' STUB_RC=1
   run_publish
   [ "$status" -eq 0 ]
   [ "$(output_value status)" = "partial" ]
   [ "$(output_value url)" = "https://github.com/acme/app/pull/12/artifacts/7" ]
-  [[ "$output" == *"::warning::"*"after.png: too large"* ]]
+  [[ "$output" == *"::warning::"*"after.png: upload failed"* ]]
 }
 
 @test "with fail-on-error a partial publication fails the step" {
-  export STUB_RESULT=$'updated\t7\tReview guide\treport.md\tafter.png: too large\n' STUB_RC=1 INPUT_FAIL_ON_ERROR=true
+  export STUB_RESULT=$'updated\t7\tReview guide\treport.md\tafter.png: upload failed\n' STUB_RC=1 INPUT_FAIL_ON_ERROR=true
   run_publish
   [ "$status" -eq 1 ]
   [ "$(output_value status)" = "partial" ]
@@ -131,14 +148,28 @@ teardown() { teardown_stubs; }
   run_publish
   [ "$status" -eq 0 ]
   [ "$(output_value status)" = "restored" ]
-  [ "$(output_value number)" = "7" ]
+  [ "$(output_value url)" = "https://github.com/acme/app/pull/12/artifacts/7" ]
 }
 
-@test "an upstream skip is not a failure" {
+@test "an upstream skip is not a failure and exposes no link" {
   export STUB_RESULT=$'skipped\t7\tReview guide\treport.md\t\n' INPUT_FAIL_ON_ERROR=true
   run_publish
   [ "$status" -eq 0 ]
   [ "$(output_value status)" = "skipped" ]
+  [ -z "$(output_value url)" ]
+}
+
+@test "an upstream skip with a non-zero exit is a failure" {
+  export STUB_RESULT=$'skipped\t7\tReview guide\treport.md\toops\n' STUB_RC=1 INPUT_FAIL_ON_ERROR=true
+  run_publish
+  [ "$status" -eq 1 ]
+}
+
+@test "a truncated result line is not mistaken for a success" {
+  export STUB_RESULT=$'created\t7\n'
+  run_publish
+  [ "$(output_value status)" = "failed" ]
+  [ -z "$(output_value url)" ]
 }
 
 @test "unexpected extra records are not mistaken for a success" {
@@ -188,15 +219,15 @@ teardown() { teardown_stubs; }
   [ "$status" -eq 0 ]
   [ "$(output_value status)" = "failed" ]
   [[ "$output" == *"::warning::pr-artifact: could not install gh-pr-artifact"* ]]
-  ! published
+  not_published
 }
 
-@test "every listed attachment is uploaded, blank lines ignored, inner spaces kept" {
-  mkdir shots && touch shots/before.png "shots/after one.png"
+@test "every listed attachment is uploaded once, blank lines ignored, inner spaces kept" {
+  mkdir shots && printf 'png' >shots/before.png && printf 'png' >"shots/after one.png"
   export INPUT_ATTACHMENTS=$'  shots/before.png\n\nshots/after one.png  \n'
   run_publish
   [ "$status" -eq 0 ]
-  [ "$(published_args | tail -4)" = "$(printf '%s\n' --attach shots/before.png --attach 'shots/after one.png')" ]
+  [ "$(published_args)" = "$(expected_args publish 12 --repo acme/app --name 'Review guide' --body-file report.md --commit "$SHA_A" --attach shots/before.png --attach 'shots/after one.png')" ]
 }
 
 @test "a missing attachment is a configuration error" {
@@ -204,21 +235,49 @@ teardown() { teardown_stubs; }
   run_publish
   [ "$status" -eq 1 ]
   [[ "$output" == *"attachment not found: missing.png"* ]]
-  ! published
+  not_published
+}
+
+@test "an empty, duplicated or unsupported attachment is a configuration error" {
+  touch empty.png
+  export INPUT_ATTACHMENTS=empty.png
+  run_publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"attachment is empty"* ]]
+  printf 'png' >a.png
+  export INPUT_ATTACHMENTS=$'a.png\na.png'
+  run_publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"listed twice"* ]]
+  printf 'pdf' >a.pdf
+  export INPUT_ATTACHMENTS=a.pdf
+  run_publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unsupported attachment type"* ]]
+  not_published
+}
+
+@test "an image over 10 MiB is refused before uploading" {
+  dd if=/dev/zero of=big.png bs=1048576 count=11 2>/dev/null
+  export INPUT_ATTACHMENTS=big.png
+  run_publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"attachment too large"* ]]
+  not_published
 }
 
 @test "attachments with an HTML body are refused, since only Markdown takes them" {
-  printf '<p>x</p>\n' >report.html && touch after.png
+  printf '<p>x</p>\n' >report.html && printf 'png' >after.png
   export INPUT_BODY_FILE=report.html INPUT_ATTACHMENTS=after.png
   run_publish
   [ "$status" -eq 1 ]
   [[ "$output" == *"only supported with a Markdown body"* ]]
-  ! published
+  not_published
 }
 
 @test "more than 50 attachments are refused" {
   local i list=""
-  for i in $(seq 1 51); do touch "a$i.png"; list+="a$i.png"$'\n'; done
+  for i in $(seq 1 51); do printf 'png' >"a$i.png"; list+="a$i.png"$'\n'; done
   export INPUT_ATTACHMENTS="$list"
   run_publish
   [ "$status" -eq 1 ]
@@ -226,25 +285,28 @@ teardown() { teardown_stubs; }
 }
 
 @test "outside a pull request event, a missing number is a configuration error" {
-  export INPUT_PULL_REQUEST=""
+  export GITHUB_EVENT_NAME=workflow_run INPUT_PULL_REQUEST=""
   run_publish
   [ "$status" -eq 1 ]
   [[ "$output" == *"set the pull-request input"* ]]
-  ! published
+  not_published
 }
 
-@test "an abbreviated commit is a configuration error, a 64-character one is accepted" {
+@test "an abbreviated commit is a configuration error" {
   export INPUT_COMMIT=abc1234
   run_publish
   [ "$status" -eq 1 ]
-  ! published
+  not_published
+}
+
+@test "a 64-character commit is checked and forwarded as is" {
   local sha256_commit
   sha256_commit=$(printf 'c%.0s' $(seq 1 64))
   echo "$sha256_commit" >"$STUB_DIR/head"
   export INPUT_COMMIT="$sha256_commit"
   run_publish
   [ "$status" -eq 0 ]
-  published
+  [ "$(published_args | tail -1)" = "[$sha256_commit]" ]
 }
 
 @test "a blank body file is a configuration error" {
@@ -252,7 +314,7 @@ teardown() { teardown_stubs; }
   run_publish
   [ "$status" -eq 1 ]
   [[ "$output" == *"blank"* ]]
-  ! published
+  not_published
 }
 
 @test "a body file named like an option is still read as a file" {

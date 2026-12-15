@@ -6,8 +6,9 @@
 # - curl "downloads" $STUB_DOWNLOAD (default: a fake gh-pr-artifact) into the
 #   -o path, or fails when $STUB_CURL_FAIL is set. When $STUB_PUSH_DURING_DOWNLOAD
 #   is set, it rewrites $STUB_DIR/head, as a push landing meanwhile would.
-# - The fake gh-pr-artifact records its arguments, one per line, in
-#   $STUB_DIR/args, prints $STUB_RESULT and exits with $STUB_RC.
+# - The fake gh-pr-artifact records its arguments, one per line and wrapped
+#   in brackets so an empty argument shows as [], in $STUB_DIR/args, prints
+#   $STUB_RESULT and exits with $STUB_RC.
 
 ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
 export SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -28,7 +29,7 @@ setup_stubs() {
 
   cat >"$STUB_DIR/fake-gh-pr-artifact" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$@" >"$STUB_DIR/args"
+printf '[%s]\n' "$@" >"$STUB_DIR/args"
 printf '%b' "${STUB_RESULT:-}"
 exit "${STUB_RC:-0}"
 EOF
@@ -66,7 +67,7 @@ EOF
   export GITHUB_OUTPUT="$STUB_DIR/output" GITHUB_STEP_SUMMARY="$STUB_DIR/summary"
   export GITHUB_SERVER_URL=https://github.com GITHUB_EVENT_NAME=pull_request GITHUB_ACTOR=someone
   export INPUT_NAME="Review guide" INPUT_REPOSITORY=acme/app INPUT_PULL_REQUEST=12
-  export INPUT_COMMIT="$SHA_A" INPUT_FAIL_ON_ERROR=false
+  export INPUT_COMMIT="$SHA_A" INPUT_FAIL_ON_ERROR=false GH_TOKEN=test-token
   echo "$SHA_A" >"$STUB_DIR/head"
   export STUB_RESULT=$'created\t7\tReview guide\treport.md\t\n' STUB_RC=0
 
@@ -94,6 +95,14 @@ run_publish() {
 
 published() {
   [[ -f "$STUB_DIR/args" ]]
+}
+
+not_published() {
+  [[ ! -f "$STUB_DIR/args" ]]
+}
+
+expected_args() {
+  printf '[%s]\n' "$@"
 }
 
 published_args() {

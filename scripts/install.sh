@@ -2,8 +2,9 @@
 # Downloads a pinned gh-pr-artifact release binary into a fresh private
 # directory, verifies its SHA256 and prints its path. Nothing is reused
 # between invocations, so every executable that runs was verified.
-# Exit codes: 0 ok, 1 download failed (transient), 2 refused (checksum
-# mismatch, unsupported runner, version without checksum).
+# Exit codes: 0 ok, 3 download failed (transient). Anything else is a hard
+# failure: checksum mismatch, unsupported runner, version without checksum,
+# or a setup error caught by set -e.
 set -euo pipefail
 
 DEFAULT_VERSION="v0.5.1"
@@ -70,7 +71,7 @@ main() {
   if ! curl -fsSL --retry 3 --retry-all-errors -o "$bin" "$RELEASES_URL/$version/$asset"; then
     rm -rf "$dir"
     echo "::warning::gh-pr-artifact: could not download $version/$asset" >&2
-    return 1
+    return 3
   fi
 
   local actual
