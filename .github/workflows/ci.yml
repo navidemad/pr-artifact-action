@@ -20,15 +20,38 @@ jobs:
         run: shellcheck scripts/*.sh tests/*.bash
 
       - name: actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
-          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
-          ./actionlint -color
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
 
       - name: Install bats
         run: sudo apt-get update -qq && sudo apt-get install -y -qq bats
 
       - name: Run bats tests
         run: bats tests
+
+  # Downloads the real default release on each supported runner, so a wrong
+  # pinned digest or a broken shasum fallback fails here, not in a consumer.
+  install:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the default gh-pr-artifact
+        run: |
+          bin=$(bash scripts/install.sh)
+          GH_TOKEN=unused "$bin" --help >/dev/null
 
   # Publishes a real artifact on this repository's own pull requests, with an
   # attachment, through the action as consumers call it.
@@ -44,13 +67,15 @@ jobs:
           persist-credentials: false
 
       - name: Write the report
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/report"
           cp tests/fixtures/badge.svg "$RUNNER_TEMP/report/badge.svg"
           {
             echo "## Self-test"
             echo
-            echo "Published by run [$GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for \`${GITHUB_SHA}\`."
+            echo "Published by run [$GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for \`${HEAD_SHA}\`."
             echo
             echo "![Badge](./badge.svg)"
           } >"$RUNNER_TEMP/report/self-test.md"
@@ -72,6 +97,6 @@ jobs:
           echo "status=$STATUS url=$URL"
           case "$STATUS" in
             created|updated) [[ "$URL" == */artifacts/* ]] ;;
-            skipped-read-only) ;;
+            skipped-read-only|skipped-stale) [[ -z "$URL" ]] ;;
             *) exit 1 ;;
           esac
