@@ -1,0 +1,86 @@
+name: "Publish pull request artifact"
+description: "Publish a Markdown or HTML report to a pull request's Artifacts tab with a pinned, checksum-verified gh-pr-artifact"
+author: "navidemad"
+
+branding:
+  icon: "paperclip"
+  color: "blue"
+
+inputs:
+  name:
+    description: "Artifact name. Publishing the same name again saves a new version of the same artifact."
+    required: true
+  body-file:
+    description: "Markdown (.md) or HTML (.html, .htm) file to publish, relative to working-directory."
+    required: true
+  attachments:
+    description: "Images or videos to upload into a Markdown artifact, one path per line. Needs contents: write."
+    required: false
+    default: ""
+  pull-request:
+    description: "Pull request number. Defaults to the pull request of the triggering event."
+    required: false
+    default: ${{ github.event.pull_request.number }}
+  commit:
+    description: "Full SHA the report describes. Defaults to the pull request head SHA on pull_request events; required elsewhere. When the pull request head is no longer this SHA, nothing is published. 'none' publishes an artifact tied to no commit, without that check."
+    required: false
+    default: ${{ github.event.pull_request.head.sha }}
+  repository:
+    description: "Repository owning the pull request (OWNER/REPO)."
+    required: false
+    default: ${{ github.repository }}
+  token:
+    description: "Token with pull-requests: write (and contents: write for attachments)."
+    required: false
+    default: ${{ github.token }}
+  skip-read-only:
+    description: "Skip fork and Dependabot pull_request runs, whose github.token is read-only by default. Set to false when your token can write there."
+    required: false
+    default: "true"
+  working-directory:
+    description: "Directory the body file and attachment paths are relative to."
+    required: false
+    default: "."
+  fail-on-error:
+    description: "Fail the step when publication fails. By default a failure only warns, so the preview API never blocks a pull request."
+    required: false
+    default: "false"
+  version:
+    description: "gh-pr-artifact release tag. Requires sha256."
+    required: false
+    default: ""
+  sha256:
+    description: "SHA256 of the gh-pr-artifact release asset for this runner, required with version."
+    required: false
+    default: ""
+
+outputs:
+  status:
+    description: "created, updated, restored, partial (saved but an attachment failed), failed, skipped, skipped-stale or skipped-read-only"
+    value: ${{ steps.publish.outputs.status }}
+  number:
+    description: "Artifact number on the pull request, empty when nothing was saved"
+    value: ${{ steps.publish.outputs.number }}
+  url:
+    description: "Artifact page URL, empty when nothing was saved"
+    value: ${{ steps.publish.outputs.url }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: publish
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        INPUT_NAME: ${{ inputs.name }}
+        INPUT_BODY_FILE: ${{ inputs.body-file }}
+        INPUT_ATTACHMENTS: ${{ inputs.attachments }}
+        INPUT_PULL_REQUEST: ${{ inputs.pull-request }}
+        INPUT_COMMIT: ${{ inputs.commit }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SHA256: ${{ inputs.sha256 }}
+        INPUT_SKIP_READ_ONLY: ${{ inputs.skip-read-only }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/publish.sh"
