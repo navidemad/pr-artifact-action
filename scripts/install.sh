@@ -35,6 +35,14 @@ runner_asset() {
   echo "$os-$arch"
 }
 
+is_transient() {
+  case "$1" in
+    5 | 6 | 7 | 28 | 35 | 52 | 55 | 56) return 0 ;;
+    22) [[ "$2" == "429" || "$2" =~ ^5[0-9][0-9]$ ]] ;;
+    *) return 1 ;;
+  esac
+}
+
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum -- "$1" | cut -d' ' -f1
@@ -68,10 +76,16 @@ main() {
   dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh-pr-artifact.XXXXXXXX")
   local bin="$dir/gh-pr-artifact"
 
-  if ! curl -fsSL --retry 3 --retry-all-errors -o "$bin" "$RELEASES_URL/$version/$asset"; then
+  local http rc=0
+  http=$(curl -fsSL --retry 3 --retry-all-errors -w '%{http_code}' -o "$bin" "$RELEASES_URL/$version/$asset") || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
     rm -rf "$dir"
-    echo "::warning::gh-pr-artifact: could not download $version/$asset" >&2
-    return 3
+    if is_transient "$rc" "$http"; then
+      echo "::warning::gh-pr-artifact: could not download $version/$asset (curl $rc, HTTP ${http:-none})" >&2
+      return 3
+    fi
+    echo "::error::gh-pr-artifact: download of $version/$asset refused (curl $rc, HTTP ${http:-none})" >&2
+    return 2
   fi
 
   local actual

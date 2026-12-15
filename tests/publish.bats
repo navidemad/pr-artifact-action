@@ -110,11 +110,19 @@ teardown() { teardown_stubs; }
   [[ "$output" == *"::error::pr-artifact: publication failed (exit 1): HTTP 503"* ]]
 }
 
-@test "a request gh-pr-artifact rejects without a result line fails even when failures only warn" {
-  export STUB_RESULT="" STUB_RC=1
+@test "a request gh-pr-artifact rejects with its usage fails even when failures only warn" {
+  export STUB_RESULT="" STUB_RC=1 STUB_STDERR=$'`--name` is required\n\nUsage:\n  pr-artifact publish\n'
   run_publish
   [ "$status" -eq 1 ]
   [[ "$output" == *"rejected the request"* ]]
+}
+
+@test "an outage before anything is saved only warns, so it never blocks the pull request" {
+  export STUB_RESULT="" STUB_RC=1 STUB_STDERR=$'HTTP 502: Bad Gateway\n'
+  run_publish
+  [ "$status" -eq 0 ]
+  [ "$(output_value status)" = "failed" ]
+  [[ "$output" == *"::warning::pr-artifact: publication failed before saving (exit 1): HTTP 502: Bad Gateway"* ]]
 }
 
 @test "a misspelled fail-on-error is a configuration error, not a silent warn-only mode" {
@@ -214,12 +222,27 @@ teardown() { teardown_stubs; }
 }
 
 @test "a download outage only warns" {
-  export STUB_CURL_FAIL=1
+  export STUB_CURL_FAIL=22 STUB_HTTP_CODE=503
   run_publish
   [ "$status" -eq 0 ]
   [ "$(output_value status)" = "failed" ]
   [[ "$output" == *"::warning::pr-artifact: could not install gh-pr-artifact"* ]]
   not_published
+}
+
+@test "a release asset that does not exist is a hard failure, not an outage" {
+  export STUB_CURL_FAIL=22 STUB_HTTP_CODE=404
+  run_publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"refused (curl 22, HTTP 404)"* ]]
+  not_published
+}
+
+@test "a network failure during the download only warns" {
+  export STUB_CURL_FAIL=6
+  run_publish
+  [ "$status" -eq 0 ]
+  [ "$(output_value status)" = "failed" ]
 }
 
 @test "every listed attachment is uploaded once, blank lines ignored, inner spaces kept" {
@@ -307,6 +330,17 @@ teardown() { teardown_stubs; }
   run_publish
   [ "$status" -eq 0 ]
   [ "$(published_args | tail -1)" = "[$sha256_commit]" ]
+}
+
+@test "a 64-character commit the pull request has moved past is not published" {
+  local sha256_commit
+  sha256_commit=$(printf 'c%.0s' $(seq 1 64))
+  printf 'd%.0s' $(seq 1 64) >"$STUB_DIR/head"
+  export INPUT_COMMIT="$sha256_commit"
+  run_publish
+  [ "$status" -eq 0 ]
+  [ "$(output_value status)" = "skipped-stale" ]
+  not_published
 }
 
 @test "a blank body file is a configuration error" {

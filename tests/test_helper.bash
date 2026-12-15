@@ -4,11 +4,12 @@
 #   of $STUB_DIR/head as the pull request head, or fails when $STUB_GH_FAIL
 #   is set.
 # - curl "downloads" $STUB_DOWNLOAD (default: a fake gh-pr-artifact) into the
-#   -o path, or fails when $STUB_CURL_FAIL is set. When $STUB_PUSH_DURING_DOWNLOAD
+#   -o path, or exits with $STUB_CURL_FAIL (as curl's exit code, printing
+#   $STUB_HTTP_CODE) when set. When $STUB_PUSH_DURING_DOWNLOAD
 #   is set, it rewrites $STUB_DIR/head, as a push landing meanwhile would.
 # - The fake gh-pr-artifact records its arguments, one per line and wrapped
 #   in brackets so an empty argument shows as [], in $STUB_DIR/args, prints
-#   $STUB_RESULT and exits with $STUB_RC.
+#   $STUB_RESULT, writes $STUB_STDERR to stderr and exits with $STUB_RC.
 
 ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
 export SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -31,13 +32,17 @@ setup_stubs() {
 #!/usr/bin/env bash
 printf '[%s]\n' "$@" >"$STUB_DIR/args"
 printf '%b' "${STUB_RESULT:-}"
+printf '%b' "${STUB_STDERR:-}" >&2
 exit "${STUB_RC:-0}"
 EOF
 
   cat >"$STUB_DIR/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 echo called >>"$STUB_DIR/curl_calls"
-[[ -z "${STUB_CURL_FAIL:-}" ]] || exit 22
+if [[ -n "${STUB_CURL_FAIL:-}" ]]; then
+  printf '%s' "${STUB_HTTP_CODE:-000}"
+  exit "$STUB_CURL_FAIL"
+fi
 if [[ -n "${STUB_PUSH_DURING_DOWNLOAD:-}" ]]; then
   echo "$STUB_PUSH_DURING_DOWNLOAD" >"$STUB_DIR/head"
 fi
@@ -47,6 +52,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 cp "${STUB_DOWNLOAD:-$STUB_DIR/fake-gh-pr-artifact}" "$out"
+printf 200
 EOF
 
   cat >"$STUB_DIR/bin/gh" <<'EOF'

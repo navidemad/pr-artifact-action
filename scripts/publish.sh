@@ -172,12 +172,17 @@ main() {
     args+=(--attach "$attachment")
   done
 
-  local result
+  local result errors
+  errors=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh-pr-artifact-stderr.XXXXXXXX")
   rc=0
-  result=$("$bin" "${args[@]}") || rc=$?
+  result=$("$bin" "${args[@]}" 2>"$errors") || rc=$?
+  cat "$errors" >&2
 
   if [[ -z "$result" ]]; then
-    config_error "gh-pr-artifact rejected the request (exit $rc), see its message above"
+    if grep -q '^Usage:' "$errors"; then
+      config_error "gh-pr-artifact rejected the request (exit $rc), see its usage above"
+    fi
+    publish_failed "publication failed before saving (exit $rc): $(head -1 "$errors")"
   fi
   if [[ "$(printf '%s\n' "$result" | wc -l | tr -d ' ')" -ne 1 ||
     "$(printf '%s' "$result" | tr -cd '\t' | wc -c | tr -d ' ')" -ne 4 ]]; then
