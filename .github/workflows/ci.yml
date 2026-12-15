@@ -96,7 +96,7 @@ jobs:
         run: |
           echo "status=$STATUS url=$URL"
           case "$STATUS" in
-            created|updated) [[ "$URL" == */artifacts/* ]] ;;
-            skipped-read-only|skipped-stale) [[ -z "$URL" ]] ;;
+            created|updated|restored) [[ "$URL" == */artifacts/* ]] ;;
+            skipped|skipped-read-only|skipped-stale) [[ -z "$URL" ]] ;;
             *) exit 1 ;;
           esac
